@@ -1,7 +1,6 @@
 // TODO: user types in a better way (try string list)
 // TODO: error cases
 // TODO: more identifier chars
-// TODO: case sensitivity
 // TODO: QuoteChar == 0
 
 package ini
@@ -11,6 +10,54 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestCaseInsensitive(t *testing.T) {
+	p := NewParser("CaseInsensitive", true)
+	s := p.AddSection("Server")
+	f := s.AddString("HostName")
+	if p.Section("SERVER") != s || s.Field("hostname") != f {
+		t.Fatal("lookup should ignore case")
+	}
+	store, err := p.Parse(strings.NewReader("[sERver]\nhostNAME = MixedCase\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Name() != "Server" || f.Name() != "HostName" || f.StringVal(store) != "MixedCase" {
+		t.Fatal("declared names and string values should retain their spelling")
+	}
+	for _, input := range []string{"[Other]", "[SERVER]\nOther=1"} {
+		if _, err := p.Parse(strings.NewReader(input)); err == nil {
+			t.Fatalf("unexpected match for %q", input)
+		}
+	}
+	for name, add := range map[string]func(){
+		"section": func() { p.AddSection("server") },
+		"field":   func() { s.AddString("HOSTNAME") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("expected duplicate name to panic")
+				}
+			}()
+			add()
+		})
+	}
+}
+
+func TestCaseSensitiveByDefault(t *testing.T) {
+	p := NewParser()
+	s := p.AddSection("Server")
+	s.AddString("Port")
+	if p.Section("server") != nil || s.Field("port") != nil {
+		t.Fatal("lookup should be case-sensitive")
+	}
+	for _, input := range []string{"[server]\nPort=1", "[Server]\nport=1"} {
+		if _, err := p.Parse(strings.NewReader(input)); err == nil {
+			t.Fatalf("unexpected match for %q", input)
+		}
+	}
+}
 
 func TestGood(t *testing.T) {
 	p := NewParser()

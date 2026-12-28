@@ -7,7 +7,8 @@
 // Blank lines are skipped.  Lines whose first nonblank is CommentChar (default `#`) are skipped.
 // There can be blanks at the beginning and end of all lines and on either side of the `=`, and
 // inside the brackets of the header. Section and field names must conform to `[-a-zA-Z0-9_$]+`, and
-// are case-sensitive.
+// are case-sensitive by default.  Use NewParser("CaseInsensitive", true) to ignore case in
+// section and field names.  This preserves the declared spelling of names and the case of values.
 //
 // The fields are typed, the value must conform to the type, though blank values are accepted for
 // strings (empty string) and booleans (true).  All values can be quoted with matching quotes
@@ -43,18 +44,17 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
 
 var (
-	nameRe = regexp.MustCompile(`^[-a-zA-Z0-9_$]+$`)
-	valRe  = regexp.MustCompile(`^\s*([-a-zA-Z0-9_$]+)\s*=(.*)$`)
-	varRe  = regexp.MustCompile(`\$\$|\$[a-zA-Z0-9_]+|\$\{[^}]*\}`)
+	nameRe    = regexp.MustCompile(`^[-a-zA-Z0-9_$]+$`)
+	sectionRe = regexp.MustCompile(`^\s*\[\s*([-a-zA-Z0-9_$]+)\s*\]\s*$`)
+	valRe     = regexp.MustCompile(`^\s*([-a-zA-Z0-9_$]+)\s*=(.*)$`)
+	varRe     = regexp.MustCompile(`\$\$|\$[a-zA-Z0-9_]+|\$\{[^}]*\}`)
 )
 
 // A FieldTy describes the type of the field.
@@ -106,6 +106,10 @@ type Parser struct {
 	// true, environment variable references are replaced by their values.
 	ExpandVars bool
 
+	// CaseInsensitive ignores case in section and field names (default false).
+	// Set it before adding any sections.
+	CaseInsensitive bool
+
 	sections map[string]*Section
 }
 
@@ -144,11 +148,23 @@ func NewParser(options ...any) *Parser {
 					p.ExpandVars = val
 					continue
 				}
+			case "CaseInsensitive":
+				if val, ok := v.(bool); ok {
+					p.CaseInsensitive = val
+					continue
+				}
 			}
 		}
 		panic(fmt.Sprintf("Bad keyword / value combination %T %v / %T %v", k, k, v, v))
 	}
 	return p
+}
+
+func (parser *Parser) nameKey(name string) string {
+	if parser.CaseInsensitive {
+		return strings.ToLower(name)
+	}
+	return name
 }
 
 // AddSection adds a new ini section with the given name to the parser.  A section of that name must
@@ -158,18 +174,19 @@ func (parser *Parser) AddSection(name string) *Section {
 	if !nameRe.MatchString(name) {
 		panic("Invalid section name " + name)
 	}
-	if parser.sections[name] != nil {
+	key := parser.nameKey(name)
+	if parser.sections[key] != nil {
 		panic("Duplicated section name " + name)
 	}
 	fields := make(map[string]*Field)
 	s := &Section{parser, name, fields}
-	parser.sections[name] = s
+	parser.sections[key] = s
 	return s
 }
 
 // Section looks up the section by name and returns it if found, otherwise return nil.
 func (parser *Parser) Section(name string) *Section {
-	return parser.sections[name]
+	return parser.sections[parser.nameKey(name)]
 }
 
 // A Section is a named container for a set of fields.
@@ -284,11 +301,12 @@ func (section *Section) Add(
 	if ty < 1 {
 		panic("Invalid type value")
 	}
-	if section.fields[name] != nil {
+	key := section.parser.nameKey(name)
+	if section.fields[key] != nil {
 		panic("Duplicated field name " + name + " in section " + section.name)
 	}
 	f := &Field{section, name, ty, defaultValue, valid}
-	section.fields[name] = f
+	section.fields[key] = f
 	return f
 }
 
@@ -299,7 +317,7 @@ func (section *Section) Name() string {
 
 // Field returns the field of the given name from the section, or nil if there is no such field.
 func (section *Section) Field(name string) *Field {
-	return section.fields[name]
+	return section.fields[section.parser.nameKey(name)]
 }
 
 // Present returns true if the section was present in the input (even if it contained no settings).
@@ -426,8 +444,6 @@ func (store *Store) set(section *Section, field *Field, val any) {
 // Concurrent parsing is safe, but no sections or fields may be added while the parser is in use for
 // parsing in any goroutine.
 func (parser *Parser) Parse(r io.Reader) (*Store, error) {
-	names := slices.Collect(maps.Keys(parser.sections))
-	sectionRe := regexp.MustCompile(`^\s*\[\s*(` + strings.Join(names, "|") + `)\s*\]\s*$`)
 	blankRe := regexp.MustCompile(fmt.Sprintf(`^\s*(:?\x{%x}.*)?$`, parser.CommentChar))
 
 	store := &Store{
@@ -443,7 +459,7 @@ func (parser *Parser) Parse(r io.Reader) (*Store, error) {
 			continue
 		}
 		if m := sectionRe.FindStringSubmatch(l); m != nil {
-			probe := parser.sections[m[1]]
+			probe := parser.Section(m[1])
 			if probe == nil {
 				return nil, parseFail(lineno, "", "Undefined section %s", m[1])
 			}
@@ -455,7 +471,7 @@ func (parser *Parser) Parse(r io.Reader) (*Store, error) {
 			if sect == nil {
 				return nil, parseFail(lineno, "", "Setting %s outside section", m[1])
 			}
-			field := sect.fields[m[1]]
+			field := sect.Field(m[1])
 			if field == nil {
 				return nil, parseFail(lineno, sect.name, "No field %s", m[1])
 			}
