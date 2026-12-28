@@ -10,7 +10,9 @@ each on the form name=value. Blank lines are skipped. Lines whose first nonblank
 is CommentChar (default `#`) are skipped. There can be blanks at the beginning
 and end of all lines and on either side of the `=`, and inside the brackets of
 the header. Section and field names must conform to `[-a-zA-Z0-9_$]+`, and are
-case-sensitive.
+case-sensitive by default. Use NewParser("CaseInsensitive", true) to ignore case
+in section and field names. This preserves the declared spelling of names and
+the case of values.
 
 The fields are typed, the value must conform to the type, though blank values
 are accepted for strings (empty string) and booleans (true). All values can be
